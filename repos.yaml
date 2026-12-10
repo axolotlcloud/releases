@@ -1,0 +1,6 @@
+# Repositories that release.yaml runs release-please for. Each one needs a
+# release-please-config.json and .release-please-manifest.json at its root on
+# the default branch, and the axolotl-release app installed.
+repositories:
+  - axolotlcloud/jita
+  - axolotlcloud/workflows

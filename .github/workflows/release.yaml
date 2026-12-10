@@ -1,0 +1,134 @@
+name: release
+
+on:
+  repository_dispatch:
+    types:
+      - release-please
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Repository to release (owner/name); leave empty for every repository in repos.yaml
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  select:
+    name: Select repositories
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Group by requested repository, not per workflow: a workflow-wide group
+    # would let a pending request for one repository replace one for another.
+    concurrency:
+      group: release-select-${{ github.event.client_payload.repo || inputs.repo || 'all' }}
+      cancel-in-progress: false
+    outputs:
+      repos: ${{ steps.select.outputs.repos }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+          disable-sudo-and-containers: true
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Any workflow holding the trigger app's key can send a dispatch, so the
+      # requested repository must be listed in repos.yaml.
+      - name: Select repositories
+        id: select
+        env:
+          DISPATCH_REPO: ${{ github.event.client_payload.repo }}
+          INPUT_REPO: ${{ inputs.repo }}
+        run: |
+          name_pattern='^axolotlcloud/[A-Za-z0-9._-]+$'
+          allowed="$(yq -o=json -I=0 '.repositories // []' repos.yaml)"
+          if ! jq -e --arg pattern "$name_pattern" 'type == "array" and length > 0 and all(type == "string" and test($pattern))' <<< "$allowed" > /dev/null; then
+            echo "::error::repos.yaml must list at least one axolotlcloud/<name> repository."
+            exit 1
+          fi
+
+          case "$GITHUB_EVENT_NAME" in
+            repository_dispatch)
+              requested="$DISPATCH_REPO"
+              if [ -z "$requested" ]; then
+                echo "::error::The dispatch payload has no repo."
+                exit 1
+              fi
+              ;;
+            workflow_dispatch) requested="$INPUT_REPO" ;;
+            *) requested="" ;;
+          esac
+
+          if [ -z "$requested" ]; then
+            selected="$allowed"
+          else
+            if [[ ! "$requested" =~ $name_pattern ]]; then
+              echo "::error::The requested repository is not an axolotlcloud/<name> repository."
+              exit 1
+            fi
+            selected="$(jq -c --arg repo "$requested" 'map(select(. == $repo))' <<< "$allowed")"
+            if [ "$(jq length <<< "$selected")" -ne 1 ]; then
+              echo "::error::${requested} is not listed in repos.yaml."
+              exit 1
+            fi
+          fi
+          printf 'repos=%s\n' "$selected" >> "$GITHUB_OUTPUT"
+
+  release-please:
+    name: Release ${{ matrix.repo }}
+    needs: select
+    runs-on: ubuntu-latest
+    # The axolotl-release app's key is an environment secret limited to main.
+    environment: release
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: ${{ fromJSON(needs.select.outputs.repos) }}
+    # One run per repository at a time, so two runs never edit the same
+    # release pull request or create the same release.
+    concurrency:
+      group: release-please-${{ matrix.repo }}
+      cancel-in-progress: false
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+          disable-sudo-and-containers: true
+
+      - name: Resolve repository name
+        id: target
+        env:
+          REPO: ${{ matrix.repo }}
+        run: printf 'name=%s\n' "${REPO#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create release app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: axolotlcloud
+          repositories: ${{ steps.target.outputs.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # release-please reads the config and manifest from the target
+      # repository's default branch through the API, so nothing is checked out.
+      - name: Run release-please
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          repo-url: ${{ matrix.repo }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
