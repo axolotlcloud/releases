@@ -11,7 +11,7 @@ Release credentials live only here. App repositories don't hold a token that can
 3. [`release.yaml`](.github/workflows/release.yaml) checks the requested repository against `repos.yaml` and rejects anything not listed. A schedule (hourly) or a manual run without a `repo` input covers every listed repository instead.
 4. For each repository, a job in the `release` environment mints a token from the `axolotl-release` app, scoped to that one repository with `contents: write` and `pull-requests: write`. It then runs release-please against it with `repo-url`. release-please reads the repository's own `release-please-config.json` and `.release-please-manifest.json` from its default branch.
 5. release-please opens or updates the release pull request. When that pull request is merged, the next run creates the GitHub release and the `vX.Y.Z` tag.
-6. Because the tag is created with an app token rather than a `GITHUB_TOKEN`, it triggers the app repository's own workflows on `push` of `v*` tags, which build and publish the release.
+6. Because the release is published with an app token rather than a `GITHUB_TOKEN`, it triggers the app repository's own workflows on `release: published`, which build and attach the release assets.
 
 Runs for the same repository never overlap; a newer request waits for the running one.
 
@@ -51,7 +51,7 @@ Neither app needs webhooks.
 - Set the default workflow permissions to read-only (Settings → Actions → General → Workflow permissions).
 - Add rulesets:
   - `main`: require a pull request and the `Lint workflows` check, and block force pushes and deletion.
-  - Branch and tag creation: block creating any branch or tag except for repository admins.
+  - Tag creation: block creating any tag except for repository admins. Branch creation stays open for Dependabot and agent pull requests; the environment's `main` limit keeps the `axolotl-release` key away from other branches.
 
 `repository_dispatch` and `schedule` always run on the default branch, and the environment's branch limit keeps `workflow_dispatch` runs from other branches away from the `axolotl-release` key.
 
