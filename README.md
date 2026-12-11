@@ -10,14 +10,18 @@ Release credentials live only here. App repositories don't hold a token that can
 2. That workflow mints a token from the `axolotl-release-trigger` app, scoped to this repository, and sends a `repository_dispatch` event (`event_type: release-please`, `client_payload: {"repo": "<owner>/<name>"}`) here.
 3. [`release.yaml`](.github/workflows/release.yaml) checks the requested repository against `repos.yaml` and rejects anything not listed. A schedule (hourly) or a manual run without a `repo` input covers every listed repository instead.
 4. For each repository, a job in the `release` environment mints a token from the `axolotl-release` app, scoped to that one repository with `contents: write` and `pull-requests: write`. It then runs release-please against it with `repo-url`. release-please reads the repository's own `release-please-config.json` and `.release-please-manifest.json` from its default branch.
-5. release-please opens or updates the release pull request. When that pull request is merged, the next run creates the GitHub release and the `vX.Y.Z` tag.
-6. Because the release is published with an app token rather than a `GITHUB_TOKEN`, it triggers the app repository's own workflows on `release: published`, which build and attach the release assets.
+5. release-please opens or updates the release pull request. Once that pull request is merged, the next run creates the release:
+   - Repositories that attach assets to their releases (jita) set `"draft": true` and `"force-tag-creation": true`. release-please creates the `vX.Y.Z` tag and then a draft release for it. The tag push, made with an app token rather than a `GITHUB_TOKEN`, runs the repository's own release workflow, which builds from the tag's commit, attaches the assets, and publishes the draft. These repositories have immutable releases, so assets can only be attached while the release is a draft.
+   - Other repositories (`axolotlcloud/workflows`) get a published release and its tag directly.
+6. After release-please, the job fails if the repository has a draft release that release-please created more than two hours earlier, or a draft whose tag doesn't exist. Only that repository's job fails, but it fails on every run, including the hourly schedule, until the draft is published. release-please's "Created releases" comment on the release pull request dates each draft; a draft without that comment is dated by its commit's date. Drafts in these repositories are reserved for release-please, so a draft made by hand fails the check too.
+
+To recover, re-run the repository's failed release workflow, or run it manually with the tag if it never started. Don't delete the draft: the release pull request is already marked `autorelease: tagged` and the tag stays, so release-please won't create the release again.
 
 Runs for the same repository never overlap; a newer request waits for the running one.
 
 ## Adding a repository
 
-1. In the repository, add `release-please-config.json` and `.release-please-manifest.json` at the root of the default branch.
+1. In the repository, add `release-please-config.json` and `.release-please-manifest.json` at the root of the default branch. If the repository attaches assets to its releases, set `"draft": true` and `"force-tag-creation": true` in the config, and add a release workflow that runs on `push` of `v*` tags, builds from the tag's full commit SHA, attaches the assets to the draft release, checks them, and publishes it with `gh release edit <tag> --draft=false` (see jita's `release.yaml`). Without `force-tag-creation`, the tag wouldn't exist until the draft is published, so the workflow wouldn't run and release-please couldn't find the previous release.
 2. Add a job that calls `request-release.yaml` on pushes to `main`, pinned by full commit SHA with the release tag as a comment, and pass it the trigger app's key:
 
    ```yaml

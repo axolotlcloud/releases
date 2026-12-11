@@ -16,6 +16,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   select:
     name: Select repositories
@@ -132,3 +136,57 @@ jobs:
           repo-url: ${{ matrix.repo }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      # A repository that releases from drafts publishes each one from its own
+      # release workflow once the assets are attached. A draft left behind
+      # means that workflow failed or never ran, so fail every run that covers
+      # the repository until the draft is published.
+      - name: Check for unpublished draft releases
+        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          drafts="$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
+            --jq '.[] | select(.draft) | [.tag_name, .created_at] | @tsv')"
+          if [ -z "$drafts" ]; then
+            exit 0
+          fi
+
+          # A release's created_at is its commit's date, not when the draft was
+          # created. release-please comments "🤖 Created releases:" with
+          # "- [<tag>](<url>)" on the release pull request right after creating
+          # its drafts, so that comment dates the draft.
+          comments="$(gh api "repos/${REPO}/pulls?state=closed&sort=updated&direction=desc&per_page=50" \
+              --jq '.[] | select(any(.labels[]; .name == "autorelease: tagged")) | .number' \
+            | while read -r pr; do
+                gh api --paginate "repos/${REPO}/issues/${pr}/comments?per_page=100" \
+                  --jq '.[] | select(.body | startswith("🤖 Created releases:")) | {created_at, body}' < /dev/null
+              done | jq -s -c .)"
+
+          now="$(date +%s)"
+          failed=0
+          while IFS=$'\t' read -r tag commit_date; do
+            if [[ ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::${REPO} has a draft release with an unexpected tag name."
+              failed=1
+              continue
+            fi
+            if ! gh api "repos/${REPO}/git/ref/tags/${tag}" --jq .ref > /dev/null < /dev/null; then
+              echo "::error::${REPO} has a draft release ${tag}, but no ${tag} tag, so its release workflow can't run."
+              failed=1
+              continue
+            fi
+            created="$(jq -r --arg link "- [${tag}](" '[.[] | select(.body | contains($link)) | .created_at] | min // empty' <<< "$comments")"
+            if [ -n "$created" ]; then
+              since="since release-please created it at ${created}"
+            else
+              created="$commit_date"
+              since="with no release-please comment, and its commit is from ${created}"
+            fi
+            if (( now - $(date -d "$created" +%s) > 7200 )); then
+              echo "::error::${REPO} has had an unpublished draft release ${tag} for more than two hours (${since})."
+              failed=1
+            fi
+          done <<< "$drafts"
+          exit "$failed"
