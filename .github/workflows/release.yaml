@@ -132,3 +132,21 @@ jobs:
           repo-url: ${{ matrix.repo }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      # The repository's own release workflow publishes each draft once its
+      # assets are attached. A draft left behind means that workflow failed
+      # or never ran, so fail every hourly run until someone fixes it.
+      - name: Check for unpublished draft releases
+        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          stale="$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
+            --jq '.[] | select(.draft and (now - (.created_at | fromdateiso8601)) > 7200) | .tag_name')"
+          if [ -n "$stale" ]; then
+            while read -r tag; do
+              echo "::error::${REPO} has had an unpublished draft release ${tag} for more than two hours."
+            done <<< "$stale"
+            exit 1
+          fi
