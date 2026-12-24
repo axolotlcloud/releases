@@ -130,7 +130,7 @@ jobs:
       # release-please reads the config and manifest from the target
       # repository's default branch through the API, so nothing is checked out.
       - name: Run release-please
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           token: ${{ steps.app-token.outputs.token }}
           repo-url: ${{ matrix.repo }}
